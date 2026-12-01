@@ -358,7 +358,9 @@ export function openSpiceModal(spiceId) {
   if (closeFooterBtn) closeFooterBtn.addEventListener('click', closeSpiceModal);
   if (backdrop) {
     backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) closeSpiceModal();
+      if (e.target === backdrop) {
+        e.stopPropagation();
+      }
     });
   }
 }

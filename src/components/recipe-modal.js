@@ -360,7 +360,9 @@ export async function openRecipeModal(slug) {
   if (closeFooterBtn) closeFooterBtn.addEventListener('click', () => closeRecipeModal(true));
   if (backdrop) {
     backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) closeRecipeModal(true);
+      if (e.target === backdrop) {
+        e.stopPropagation();
+      }
     });
   }
 

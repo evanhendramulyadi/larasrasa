@@ -1910,11 +1910,54 @@ test('Recipe & Spice modals lock root scroll without breaking sticky navbar and 
   const originalWindow = globalThis.window;
 
   const modalRoots = new Map();
-  const makeRoot = (id) => ({
-    id,
-    innerHTML: '',
-    querySelectorAll: () => [],
-  });
+  const modalEls = new Map();
+  const makeInteractiveEl = (id) => {
+    const handlers = new Map();
+    return {
+      id,
+      addEventListener: (type, fn) => {
+        if (!handlers.has(type)) handlers.set(type, []);
+        handlers.get(type).push(fn);
+      },
+      triggerClick: (targetOverride) => {
+        let stopped = false;
+        const ev = {
+          target: targetOverride,
+          stopPropagation() {
+            stopped = true;
+          },
+        };
+        (handlers.get('click') || []).forEach((fn) => fn(ev));
+        return stopped;
+      },
+    };
+  };
+  const makeRoot = (id) => {
+    let html = '';
+    return {
+      id,
+      get innerHTML() {
+        return html;
+      },
+      set innerHTML(val) {
+        html = String(val);
+        for (const elId of [
+          'close-recipe-modal-btn',
+          'close-spice-modal-btn',
+          'modal-close-footer-btn',
+          'recipe-modal-backdrop',
+          'spice-modal-backdrop',
+        ]) {
+          if (html.includes(`id="${elId}"`)) {
+            modalEls.set(elId, makeInteractiveEl(elId));
+          } else {
+            modalEls.delete(elId);
+          }
+        }
+      },
+      querySelectorAll: () => [],
+    };
+  };
 
   globalThis.window = {
     innerWidth: 1254,
@@ -1932,7 +1975,7 @@ test('Recipe & Spice modals lock root scroll without breaking sticky navbar and 
       appendChild: (el) => modalRoots.set(el.id, el),
     },
     createElement: () => makeRoot(''),
-    getElementById: (id) => modalRoots.get(id) || null,
+    getElementById: (id) => modalRoots.get(id) || modalEls.get(id) || null,
     querySelectorAll: () => [],
   };
 
@@ -1949,7 +1992,7 @@ test('Recipe & Spice modals lock root scroll without breaking sticky navbar and 
     assert.equal(globalThis.document.documentElement.style.paddingRight, '');
     assert.equal(globalThis.document.body.style.overflow, '');
 
-    // 2. Opening Recipe modal renders blurred overlay above z-50 navbar and never sets body.overflow='hidden'
+    // 2. Opening Recipe modal renders blurred overlay above z-50 navbar, ignores backdrop click, and closes only via X or Close buttons
     await openRecipeModal('nasi-liwet-solo');
     const recipeHtml = modalRoots.get('recipe-modal-root')?.innerHTML || '';
     assert.ok(recipeHtml.includes('id="recipe-modal-backdrop"'));
@@ -1957,11 +2000,21 @@ test('Recipe & Spice modals lock root scroll without breaking sticky navbar and 
     assert.ok(recipeHtml.includes('backdrop-blur-sm'));
     assert.equal(globalThis.document.documentElement.style.overflow, 'hidden');
     assert.equal(globalThis.document.body.style.overflow, '');
-    closeRecipeModal(false);
+
+    const recipeBackdrop = modalEls.get('recipe-modal-backdrop');
+    assert.equal(recipeBackdrop.triggerClick(recipeBackdrop), true);
+    assert.notEqual(modalRoots.get('recipe-modal-root')?.innerHTML, '');
+
+    modalEls.get('close-recipe-modal-btn').triggerClick(modalEls.get('close-recipe-modal-btn'));
+    assert.equal(modalRoots.get('recipe-modal-root')?.innerHTML, '');
     assert.equal(globalThis.document.documentElement.style.overflow, '');
     assert.equal(globalThis.document.documentElement.style.paddingRight, '');
 
-    // 3. Opening Spice modal renders blurred overlay above z-50 navbar and never sets body.overflow='hidden'
+    await openRecipeModal('nasi-liwet-solo');
+    modalEls.get('modal-close-footer-btn').triggerClick(modalEls.get('modal-close-footer-btn'));
+    assert.equal(modalRoots.get('recipe-modal-root')?.innerHTML, '');
+
+    // 3. Opening Spice modal renders blurred overlay above z-50 navbar, ignores backdrop click, and closes only via X or Close buttons
     openSpiceModal('bawang-merah');
     const spiceHtml = modalRoots.get('spice-modal-root')?.innerHTML || '';
     assert.ok(spiceHtml.includes('id="spice-modal-backdrop"'));
@@ -1969,9 +2022,19 @@ test('Recipe & Spice modals lock root scroll without breaking sticky navbar and 
     assert.ok(spiceHtml.includes('backdrop-blur-sm'));
     assert.equal(globalThis.document.documentElement.style.overflow, 'hidden');
     assert.equal(globalThis.document.body.style.overflow, '');
-    closeSpiceModal();
+
+    const spiceBackdrop = modalEls.get('spice-modal-backdrop');
+    assert.equal(spiceBackdrop.triggerClick(spiceBackdrop), true);
+    assert.notEqual(modalRoots.get('spice-modal-root')?.innerHTML, '');
+
+    modalEls.get('close-spice-modal-btn').triggerClick(modalEls.get('close-spice-modal-btn'));
+    assert.equal(modalRoots.get('spice-modal-root')?.innerHTML, '');
     assert.equal(globalThis.document.documentElement.style.overflow, '');
     assert.equal(globalThis.document.documentElement.style.paddingRight, '');
+
+    openSpiceModal('bawang-merah');
+    modalEls.get('modal-close-footer-btn').triggerClick(modalEls.get('modal-close-footer-btn'));
+    assert.equal(modalRoots.get('spice-modal-root')?.innerHTML, '');
   } finally {
     globalThis.document = originalDocument;
     globalThis.window = originalWindow;
