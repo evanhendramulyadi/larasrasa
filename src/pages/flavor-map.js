@@ -245,7 +245,7 @@ export async function initFlavorMapInteractions() {
     primaryTiles.addTo(mapInstance);
 
     requestAnimationFrame(() => {
-      mapInstance.invalidateSize();
+      mapInstance?.invalidateSize();
     });
 
     // Format marker name cleanly preserving full Kota / Kab. designation without truncation

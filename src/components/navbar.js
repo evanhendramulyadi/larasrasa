@@ -1,5 +1,6 @@
 import { i18n, t } from '../i18n/index.js';
 import { ROUTE_DEFINITIONS } from '../utils/routes.js';
+import { isModifiedClick } from '../utils/dom.js';
 
 /**
  * Ultra-Elevated Royal Javanese Heritage Navbar
@@ -219,11 +220,21 @@ export function setActiveNavbarLink(targetPath = '/') {
   });
 }
 
+let activeNavbarScrollHandler = null;
+
 export function initNavbarInteractions() {
   const btn = document.getElementById('mobile-menu-btn');
   const drawer = document.getElementById('mobile-menu-drawer');
   const hamburgerIcon = document.getElementById('hamburger-icon');
   const closeIcon = document.getElementById('close-icon');
+
+  const closeDrawer = () => {
+    if (!drawer || drawer.classList.contains('hidden')) return;
+    drawer.classList.add('hidden');
+    if (hamburgerIcon) hamburgerIcon.classList.remove('hidden');
+    if (closeIcon) closeIcon.classList.add('hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  };
 
   if (btn && drawer) {
     btn.onclick = () => {
@@ -233,62 +244,26 @@ export function initNavbarInteractions() {
       hamburgerIcon.classList.toggle('hidden');
       closeIcon.classList.toggle('hidden');
     };
-
-    // Close on clicking a link & immediately update active state
-    const links = drawer.querySelectorAll('.mobile-nav-link');
-    links.forEach(l => {
-      l.addEventListener('click', (e) => {
-        const targetHref = l.getAttribute('href') || '';
-        const targetPath = targetHref.replace('#', '') || '/';
-        const currentPath = (window.location.hash || '#/').replace('#', '') || '/';
-
-        drawer.classList.add('hidden');
-        hamburgerIcon.classList.remove('hidden');
-        closeIcon.classList.add('hidden');
-        btn.setAttribute('aria-expanded', 'false');
-
-        if (targetPath === currentPath) {
-          e.preventDefault();
-          return;
-        }
-
-        setActiveNavbarLink(targetPath);
-      });
-    });
   }
 
   // Brand logo click handler to reset active nav link and close drawer
   const brandLogo = document.querySelector('a[aria-label="LarasRasa Beranda"]');
   if (brandLogo) {
     brandLogo.addEventListener('click', (e) => {
-      const currentPath = (window.location.hash || '#/').replace('#', '') || '/';
-      if (currentPath === '/') {
-        e.preventDefault();
-      } else {
-        setActiveNavbarLink('/');
-      }
-      if (drawer && !drawer.classList.contains('hidden')) {
-        drawer.classList.add('hidden');
-        if (hamburgerIcon) hamburgerIcon.classList.remove('hidden');
-        if (closeIcon) closeIcon.classList.add('hidden');
-        if (btn) btn.setAttribute('aria-expanded', 'false');
-      }
+      if (isModifiedClick(e)) return;
+      setActiveNavbarLink('/');
+      closeDrawer();
     });
   }
 
-  // Instant active highlight on desktop menu clicks
-  const desktopLinks = document.querySelectorAll('.desktop-nav-link');
-  desktopLinks.forEach(link => {
+  // Instant active highlight on desktop & mobile menu clicks (allow same-route clicks to trigger router reset)
+  document.querySelectorAll('.desktop-nav-link, .mobile-nav-link').forEach(link => {
     link.addEventListener('click', (e) => {
+      if (isModifiedClick(e)) return;
       const targetHref = link.getAttribute('href') || '';
       const targetPath = targetHref.replace('#', '') || '/';
-      const currentPath = (window.location.hash || '#/').replace('#', '') || '/';
 
-      if (targetPath === currentPath) {
-        e.preventDefault();
-        return;
-      }
-
+      closeDrawer();
       setActiveNavbarLink(targetPath);
     });
   });
@@ -305,8 +280,13 @@ export function initNavbarInteractions() {
   });
 
   // Scroll listener to reinforce sticky header elevation
+  if (typeof window !== 'undefined' && activeNavbarScrollHandler) {
+    window.removeEventListener('scroll', activeNavbarScrollHandler);
+    activeNavbarScrollHandler = null;
+  }
+
   const header = document.getElementById('main-header');
-  if (header) {
+  if (header && typeof window !== 'undefined') {
     const handleScroll = () => {
       if (window.scrollY > 20) {
         header.classList.add('shadow-md', 'border-[#D49B42]/40', 'bg-[#FAF7F2]/95');
@@ -316,6 +296,7 @@ export function initNavbarInteractions() {
         header.classList.add('shadow-xs', 'bg-[#FAF7F2]/90');
       }
     };
+    activeNavbarScrollHandler = handleScroll;
     window.addEventListener('scroll', handleScroll, { passive: true });
     handleScroll();
   }

@@ -15,7 +15,7 @@ import {
 } from './pages/ai-food-creator.js';
 import { openRecipeModal, closeRecipeModal, getActiveRecipeModalSlug } from './components/recipe-modal.js';
 import { recipeService, localizeRecipe } from './services/recipeService.js';
-import { scrollToTop } from './utils/dom.js';
+import { scrollToTop, isModifiedClick } from './utils/dom.js';
 import { translateHashRoute, resolveNearestRoute } from './utils/routes.js';
 
 export { resolveNearestRoute };
@@ -26,10 +26,18 @@ export { resolveNearestRoute };
 
 import { t, i18n } from './i18n/index.js';
 
+function normalizeHashPath(rawHashOrHref) {
+  const raw = String(rawHashOrHref || '#/').replace(/^#/, '');
+  const [pathPart] = raw.split('?');
+  const withLeadingSlash = pathPart.startsWith('/') ? pathPart : `/${pathPart}`;
+  return withLeadingSlash.replace(/\/+$/, '') || '/';
+}
+
 export class Router {
   constructor(appContainer) {
     this.app = appContainer;
     this.currentCleanups = [];
+    this.routeChangeId = 0;
     this.handleRouteChange = this.handleRouteChange.bind(this);
   }
 
@@ -77,19 +85,23 @@ export class Router {
 
     // Delegated Recipe & Spice Card click & keyboard accessibility (triggers pop-up modal like rempah)
     document.addEventListener('click', (e) => {
-      const flavorCard = e.target.closest('[data-flavor-spectrum]');
-      if (flavorCard) {
-        const flavorId = flavorCard.getAttribute('data-flavor-spectrum');
-        if (flavorId) {
-          setPendingFlavorFilter(flavorId);
-        }
-      }
+      const modifiedClick = isModifiedClick(e);
 
-      const regionCard = e.target.closest('[data-region-filter]');
-      if (regionCard) {
-        const regionId = regionCard.getAttribute('data-region-filter');
-        if (regionId) {
-          setPendingRegionFilter(regionId);
+      if (!modifiedClick) {
+        const flavorCard = e.target.closest('[data-flavor-spectrum]');
+        if (flavorCard) {
+          const flavorId = flavorCard.getAttribute('data-flavor-spectrum');
+          if (flavorId) {
+            setPendingFlavorFilter(flavorId);
+          }
+        }
+
+        const regionCard = e.target.closest('[data-region-filter]');
+        if (regionCard) {
+          const regionId = regionCard.getAttribute('data-region-filter');
+          if (regionId) {
+            setPendingRegionFilter(regionId);
+          }
         }
       }
 
@@ -113,13 +125,29 @@ export class Router {
         return;
       }
 
-      // Any navigation link click immediately closes open modals and resets state
+      // Any navigation link click immediately closes open modals, resets state,
+      // and refreshes the target page from its initial top state even if already active
       const navLink = e.target.closest('a[href^="#/"]');
-      if (navLink) {
+      if (navLink && !modifiedClick) {
         closeRecipeModal(false);
         closeSpiceModal();
         document.documentElement.style.overflow = '';
         document.body.style.overflow = '';
+
+        const targetHref = navLink.getAttribute('href') || '#/';
+        const targetQuery = targetHref.includes('?') ? targetHref.split('?')[1] : '';
+        const targetPath = normalizeHashPath(targetHref);
+        const currentPath = normalizeHashPath(window.location.hash || '#/');
+
+        if (!targetQuery && targetPath === currentPath) {
+          e.preventDefault();
+          const targetHash = `#${targetPath}`;
+          if (window.location.hash && window.location.hash !== targetHash) {
+            history.replaceState(null, '', targetHash);
+          }
+          setActiveNavbarLink(targetPath);
+          this.handleRouteChange();
+        }
       }
     });
 
@@ -191,6 +219,7 @@ export class Router {
   }
 
   async handleRouteChange(options = {}) {
+    const myRouteChangeId = ++this.routeChangeId;
     const isLanguageChange = options.isLanguageChange || false;
     const savedScrollY = options.savedScrollY ?? (window.scrollY || document.documentElement.scrollTop || 0);
     const activeRecipeSlug = options.activeRecipeSlug || null;
@@ -358,6 +387,9 @@ export class Router {
     }
 
     // Update document title reactively
+    if (myRouteChangeId !== this.routeChangeId) {
+      return;
+    }
     i18n.updateDocumentTitle(pageTitlePrefix);
 
     // 4. Assemble Shell (Navbar + Main Content + Footer)
@@ -369,15 +401,24 @@ export class Router {
       ${renderFooter()}
     `;
 
-    // 5. Initialize Navbar Interactions
-    initNavbarInteractions();
-
-    // 6. Execute View-specific JS
-    if (typeof postRenderAction === 'function') {
-      requestAnimationFrame(() => postRenderAction());
+    // 5. Reset scroll synchronously before initializing header elevation on actual navigation
+    if (!isLanguageChange) {
+      scrollToTop('instant');
     }
 
-    // 7. Scroll handling & Modal preservation
+    // 6. Initialize Navbar Interactions
+    initNavbarInteractions();
+
+    // 7. Execute View-specific JS
+    if (typeof postRenderAction === 'function') {
+      requestAnimationFrame(() => {
+        if (myRouteChangeId === this.routeChangeId) {
+          postRenderAction();
+        }
+      });
+    }
+
+    // 8. Scroll handling & Modal preservation
     if (isLanguageChange) {
       if (activeRecipeSlug) {
         openRecipeModal(activeRecipeSlug);
@@ -390,6 +431,7 @@ export class Router {
       if (document.body) document.body.scrollTop = savedScrollY;
 
       requestAnimationFrame(() => {
+        if (myRouteChangeId !== this.routeChangeId) return;
         window.scrollTo({ top: savedScrollY, left: 0, behavior: 'instant' });
         if (document.documentElement) document.documentElement.scrollTop = savedScrollY;
         if (document.body) document.body.scrollTop = savedScrollY;
@@ -398,7 +440,9 @@ export class Router {
       // Scroll to top instantly on actual page navigation or reload
       scrollToTop('instant');
       requestAnimationFrame(() => {
-        scrollToTop('instant');
+        if (myRouteChangeId === this.routeChangeId) {
+          scrollToTop('instant');
+        }
       });
     }
   }

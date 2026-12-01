@@ -74,3 +74,12 @@ export function scrollToTop(behavior = 'instant') {
   }
 }
 
+/**
+ * Returns true if a click event uses modifier keys or a non-primary mouse button.
+ */
+export function isModifiedClick(e) {
+  return Boolean(
+    e?.metaKey || e?.ctrlKey || e?.shiftKey || e?.altKey || (typeof e?.button === 'number' && e.button !== 0)
+  );
+}
+

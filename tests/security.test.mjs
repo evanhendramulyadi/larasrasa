@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -21,7 +22,7 @@ import { renderFilterPanel } from '../src/components/filter-panel.js';
 import { renderRecipeCard } from '../src/components/recipe-card.js';
 import { renderRestaurantCard } from '../src/components/restaurant-card.js';
 import { renderRecipeModal } from '../src/components/recipe-modal.js';
-import { renderNavbar } from '../src/components/navbar.js';
+import { renderNavbar, initNavbarInteractions } from '../src/components/navbar.js';
 import { renderFooter } from '../src/components/footer.js';
 import { renderHomePage } from '../src/pages/home.js';
 import { renderRecipesPage } from '../src/pages/recipes.js';
@@ -1631,4 +1632,275 @@ test('AI Food Creator locks and greys out all form options, name, ingredients, a
     }
     globalThis.fetch = originalFetch;
   }
+});
+
+test('Navbar & Router refresh active page back to initial top state when clicking same-route links across all pages', () => {
+  // 1. Verify navbar click handlers close drawer, update active state, never swallow same-route clicks, and clean up scroll listeners
+  const originalDocument = globalThis.document;
+  const originalWindow = globalThis.window;
+
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      toggle: (c) => (set.has(c) ? (set.delete(c), false) : (set.add(c), true)),
+      contains: (c) => set.has(c),
+    };
+  };
+
+  const makeNavEl = (href, attrs = {}) => {
+    const handlers = new Map();
+    const attributeMap = new Map(Object.entries({ href, ...attrs }));
+    return {
+      className: '',
+      classList: makeClassList(),
+      addEventListener: (type, fn) => {
+        if (!handlers.has(type)) handlers.set(type, []);
+        handlers.get(type).push(fn);
+      },
+      getAttribute: (k) => (attributeMap.has(k) ? attributeMap.get(k) : null),
+      setAttribute: (k, v) => attributeMap.set(k, String(v)),
+      removeAttribute: (k) => attributeMap.delete(k),
+      trigger: (type, eventOverrides = {}) => {
+        let defaultPrevented = false;
+        const ev = {
+          button: 0,
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          preventDefault: () => {
+            defaultPrevented = true;
+          },
+          ...eventOverrides,
+        };
+        (handlers.get(type) || []).forEach((fn) => fn(ev));
+        return defaultPrevented;
+      },
+    };
+  };
+
+  const scrollHandlers = [];
+  const drawer = { classList: makeClassList(['hidden']) };
+  const btn = makeNavEl('#/', { 'aria-expanded': 'false' });
+  const hamburgerIcon = { classList: makeClassList() };
+  const closeIcon = { classList: makeClassList(['hidden']) };
+  const header = { classList: makeClassList() };
+  const brandLogo = makeNavEl('#/', { 'aria-label': 'LarasRasa Beranda' });
+  const desktopHome = makeNavEl('#/', { 'data-nav-path': '/' });
+  const desktopRecipes = makeNavEl('#/resep', { 'data-nav-path': '/resep' });
+  const mobileHome = makeNavEl('#/', { 'data-nav-path': '/' });
+
+  globalThis.window = {
+    scrollY: 0,
+    location: { hash: '#/' },
+    addEventListener: (type, fn) => {
+      if (type === 'scroll') scrollHandlers.push(fn);
+    },
+    removeEventListener: (type, fn) => {
+      if (type === 'scroll') {
+        const idx = scrollHandlers.indexOf(fn);
+        if (idx >= 0) scrollHandlers.splice(idx, 1);
+      }
+    },
+  };
+
+  globalThis.document = {
+    getElementById: (id) => {
+      if (id === 'mobile-menu-btn') return btn;
+      if (id === 'mobile-menu-drawer') return drawer;
+      if (id === 'hamburger-icon') return hamburgerIcon;
+      if (id === 'close-icon') return closeIcon;
+      if (id === 'main-header') return header;
+      return null;
+    },
+    querySelector: (sel) => (sel === 'a[aria-label="LarasRasa Beranda"]' ? brandLogo : null),
+    querySelectorAll: (sel) => {
+      if (sel === '.desktop-nav-link, .mobile-nav-link') return [desktopHome, desktopRecipes, mobileHome];
+      if (sel === '.desktop-nav-link') return [desktopHome, desktopRecipes];
+      if (sel === '.mobile-nav-link') return [mobileHome];
+      return [];
+    },
+  };
+
+  try {
+    initNavbarInteractions();
+    assert.equal(scrollHandlers.length, 1);
+
+    // Re-init cleans up old scroll listener instead of leaking
+    initNavbarInteractions();
+    assert.equal(scrollHandlers.length, 1);
+
+    // Clicking active Home logo / desktop link / mobile link on '#/' never blocks bubbling to Router
+    assert.equal(brandLogo.trigger('click'), false);
+    assert.equal(desktopHome.trigger('click'), false);
+
+    // Open mobile drawer then click active mobile Home -> closes drawer and allows propagation
+    drawer.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', 'true');
+    assert.equal(mobileHome.trigger('click'), false);
+    assert.equal(drawer.classList.contains('hidden'), true);
+    assert.equal(btn.getAttribute('aria-expanded'), 'false');
+
+    // Modified click (Ctrl+click) leaves drawer open
+    drawer.classList.remove('hidden');
+    assert.equal(mobileHome.trigger('click', { ctrlKey: true }), false);
+    assert.equal(drawer.classList.contains('hidden'), false);
+  } finally {
+    globalThis.document = originalDocument;
+    globalThis.window = originalWindow;
+  }
+
+  // 2. Verify Router end-to-end across all routes in an isolated ESM process (stubs leaflet CSS safely)
+  const runnerScript = `
+    import assert from 'node:assert/strict';
+    import { register } from 'node:module';
+
+    register('data:text/javascript,' + encodeURIComponent(
+      'export async function load(url, ctx, next) { if (url.endsWith(".css")) return { format: "module", source: "export default {};", shortCircuit: true }; return next(url, ctx); }'
+    ));
+
+    const winListeners = new Map();
+    const docListeners = new Map();
+    let currentHash = '';
+    const appEl = { innerHTML: '', querySelectorAll: () => [{ value: 'stale' }] };
+
+    globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+    globalThis.history = {
+      scrollRestoration: 'auto',
+      replaceState(_s, _t, url) { currentHash = url; },
+    };
+    globalThis.window = {
+      atob: globalThis.atob,
+      btoa: globalThis.btoa,
+      screen: {},
+      scrollY: 0,
+      location: {
+        get hash() { return currentHash; },
+        set hash(v) { currentHash = v; },
+      },
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, []);
+        winListeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        if (!winListeners.has(type)) return;
+        winListeners.set(type, winListeners.get(type).filter((f) => f !== fn));
+      },
+      dispatchEvent(ev) {
+        (winListeners.get(ev.type) || []).forEach((fn) => fn(ev));
+      },
+      scrollTo(opts) {
+        if (opts && typeof opts.top === 'number') {
+          globalThis.window.scrollY = opts.top;
+          globalThis.document.documentElement.scrollTop = opts.top;
+          globalThis.document.body.scrollTop = opts.top;
+        }
+      },
+    };
+    globalThis.document = {
+      documentElement: { lang: 'id', style: { overflow: '' }, scrollTop: 0 },
+      body: { style: { overflow: '' }, scrollTop: 0 },
+      title: '',
+      createElement: () => ({ style: {}, innerHTML: '', firstElementChild: null }),
+      getElementsByTagName: () => [],
+      getElementById: (id) => (id === 'app' ? appEl : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+    };
+
+    const { Router } = await import('./src/router.js');
+    const router = new Router(appEl);
+    router.init();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const clickDocLink = async (href, extraAttrs = {}, eventOverrides = {}) => {
+      let prevented = false;
+      const target = {
+        closest(selector) {
+          if (selector === 'a[href^="#/"]') {
+            return { getAttribute: (k) => (k === 'href' ? href : (extraAttrs[k] ?? null)) };
+          }
+          if (selector === '[data-region-filter]' && extraAttrs['data-region-filter']) {
+            return { getAttribute: (k) => (k === 'data-region-filter' ? extraAttrs['data-region-filter'] : null) };
+          }
+          return null;
+        },
+      };
+      for (const fn of docListeners.get('click') || []) {
+        fn({
+          target,
+          button: 0,
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          preventDefault() { prevented = true; },
+          ...eventOverrides,
+        });
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      return prevented;
+    };
+
+    // Home ('/' with empty hash or '#/') -> clicking '#/' resets scroll to 0 and re-renders Home
+    globalThis.window.scrollY = 1400;
+    assert.equal(await clickDocLink('#/'), true);
+    assert.equal(globalThis.window.scrollY, 0);
+    assert.ok(appEl.innerHTML.includes('hero-culinary-showcase'));
+
+    // Ctrl+click on '#/' does NOT hijack same-route navigation
+    globalThis.window.scrollY = 900;
+    assert.equal(await clickDocLink('#/', {}, { ctrlKey: true }), false);
+    assert.equal(globalThis.window.scrollY, 900);
+
+    // Every non-home route resets state & scrolls back to top when re-clicked
+    const routes = [
+      { hash: '#/resep', marker: 'recipe-grid-container' },
+      { hash: '#/peta-rasa', marker: 'central-java-map' },
+      { hash: '#/jelajah-rempah', marker: 'spice-modal-root' },
+      { hash: '#/restoran-legendaris', marker: 'restaurants-grid' },
+      { hash: '#/rekomendasi', marker: 'wizard-next-btn' },
+      { hash: '#/ai-food-creator', marker: 'ai-creator-form' },
+    ];
+
+    for (const { hash, marker } of routes) {
+      currentHash = hash;
+      await router.handleRouteChange();
+      assert.ok(appEl.innerHTML.includes(marker), 'Expected marker for ' + hash);
+
+      // Simulate scrolling down & clicking the active route link again (including trailing slash normalization)
+      globalThis.window.scrollY = 1250;
+      const prevented = await clickDocLink(hash);
+      assert.equal(prevented, true, 'Same-route click must intercept and refresh ' + hash);
+      assert.equal(globalThis.window.scrollY, 0, 'Scroll must return to top on ' + hash);
+      assert.ok(appEl.innerHTML.includes(marker), 'Expected fresh initial view for ' + hash);
+    }
+
+    // Footer region filter link while already on '#/resep' applies filter & jumps to top
+    currentHash = '#/resep';
+    await router.handleRouteChange();
+    globalThis.window.scrollY = 1600;
+    assert.equal(await clickDocLink('#/resep', { 'data-region-filter': 'surakarta' }), true);
+    assert.equal(globalThis.window.scrollY, 0);
+    assert.ok(appEl.innerHTML.includes('Nasi Liwet Solo Gurih Komplit'));
+    assert.ok(!appEl.innerHTML.includes('Soto Kudus Ayam Kampung Kuah Kencur'));
+
+    // Re-clicking '#/resep' (without region filter) clears the Surakarta filter and returns to initial top catalog
+    globalThis.window.scrollY = 1100;
+    assert.equal(await clickDocLink('#/resep'), true);
+    assert.equal(globalThis.window.scrollY, 0);
+    assert.ok(appEl.innerHTML.includes('Nasi Liwet Solo Gurih Komplit'));
+    assert.ok(appEl.innerHTML.includes('Soto Kudus Ayam Kampung Kuah Kencur'));
+  `;
+
+  execFileSync(process.execPath, ['--input-type=module', '-e', runnerScript], {
+    cwd: rootDir,
+    stdio: 'pipe',
+  });
 });
