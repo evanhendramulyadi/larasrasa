@@ -83,3 +83,48 @@ export function isModifiedClick(e) {
   );
 }
 
+let savedHtmlPaddingRight = null;
+
+/**
+ * Lock root viewport scrolling while keeping position:sticky on #main-header intact.
+ * Setting overflow:hidden on document.body turns body into a scroll container at scrollTop=0
+ * and pushes sticky headers off-screen; locking only documentElement prevents that.
+ */
+export function lockPageScroll() {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (root?.style) {
+    if (root.style.overflow !== 'hidden' && typeof window !== 'undefined' && typeof root.clientWidth === 'number') {
+      const scrollbarWidth = Math.max(0, window.innerWidth - root.clientWidth);
+      if (scrollbarWidth > 0) {
+        savedHtmlPaddingRight = root.style.paddingRight || '';
+        root.style.paddingRight = `${scrollbarWidth}px`;
+      }
+    }
+    root.style.overflow = 'hidden';
+  }
+  if (document.body?.style) {
+    document.body.style.overflow = '';
+  }
+}
+
+/**
+ * Unlock root viewport scrolling and restore any scrollbar width compensation padding.
+ */
+export function unlockPageScroll() {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (root?.style) {
+    root.style.overflow = '';
+    if (savedHtmlPaddingRight !== null) {
+      root.style.paddingRight = savedHtmlPaddingRight;
+      savedHtmlPaddingRight = null;
+    } else {
+      root.style.paddingRight = '';
+    }
+  }
+  if (document.body?.style) {
+    document.body.style.overflow = '';
+  }
+}
+

@@ -1,7 +1,7 @@
 import { spiceService, localizeSpice } from '../services/spiceService.js';
 import { spices } from '../data/spices.js';
 import { i18n, t } from '../i18n/index.js';
-import { escapeHtml, safeUrl } from '../utils/dom.js';
+import { escapeHtml, safeUrl, lockPageScroll, unlockPageScroll } from '../utils/dom.js';
 
 export { localizeSpice };
 
@@ -169,7 +169,7 @@ function renderSpiceModal(spice) {
   const isEn = i18n?.getLanguage && i18n.getLanguage() === 'en';
 
   return `
-    <div id="spice-modal-backdrop" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/70 backdrop-blur-sm spice-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-spice-title">
+    <div id="spice-modal-backdrop" class="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-5 bg-black/70 backdrop-blur-sm spice-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-spice-title">
       <div id="spice-modal-dialog" class="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border-2 border-[#D49B42]/40 overflow-hidden flex flex-col max-h-[88vh] my-auto spice-modal-card">
         
         <!-- Close Button (X) -->
@@ -316,8 +316,7 @@ export function closeSpiceModal() {
     root.innerHTML = '';
   }
   document.querySelectorAll('#spice-modal-backdrop').forEach(el => el.remove());
-  document.documentElement.style.overflow = '';
-  document.body.style.overflow = '';
+  unlockPageScroll();
   if (currentSpiceKeyDownHandler) {
     window.removeEventListener('keydown', currentSpiceKeyDownHandler);
     currentSpiceKeyDownHandler = null;
@@ -339,9 +338,7 @@ export function openSpiceModal(spiceId) {
 
   root.innerHTML = renderSpiceModal(spice);
 
-  // Lock background page scroll strictly (both html and body)
-  document.documentElement.style.overflow = 'hidden';
-  document.body.style.overflow = 'hidden';
+  lockPageScroll();
 
   if (currentSpiceKeyDownHandler) {
     window.removeEventListener('keydown', currentSpiceKeyDownHandler);
@@ -368,8 +365,7 @@ export function openSpiceModal(spiceId) {
 
 export function initSpicesPageInteractions() {
   // Ensure page scroll is restored upon route navigation/init
-  document.documentElement.style.overflow = '';
-  document.body.style.overflow = '';
+  unlockPageScroll();
 
   const catBtns = document.querySelectorAll('[data-spice-category]');
   catBtns.forEach(btn => {

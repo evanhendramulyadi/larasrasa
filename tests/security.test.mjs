@@ -17,16 +17,16 @@ import {
   VALID_INGREDIENTS,
   MAX_INGREDIENTS,
 } from '../supabase/functions/generate-recipe/index.ts';
-import { escapeHtml, safeUrl } from '../src/utils/dom.js';
+import { escapeHtml, safeUrl, lockPageScroll, unlockPageScroll } from '../src/utils/dom.js';
 import { renderFilterPanel } from '../src/components/filter-panel.js';
 import { renderRecipeCard } from '../src/components/recipe-card.js';
 import { renderRestaurantCard } from '../src/components/restaurant-card.js';
-import { renderRecipeModal } from '../src/components/recipe-modal.js';
+import { renderRecipeModal, openRecipeModal, closeRecipeModal } from '../src/components/recipe-modal.js';
 import { renderNavbar, initNavbarInteractions } from '../src/components/navbar.js';
 import { renderFooter } from '../src/components/footer.js';
 import { renderHomePage } from '../src/pages/home.js';
 import { renderRecipesPage } from '../src/pages/recipes.js';
-import { renderSpicesPage } from '../src/pages/spices.js';
+import { renderSpicesPage, openSpiceModal, closeSpiceModal } from '../src/pages/spices.js';
 import { renderLegendaryRestaurantsPage } from '../src/pages/legendary-restaurants.js';
 import { renderRecommendationsPage } from '../src/pages/recommendations.js';
 import {
@@ -1903,4 +1903,77 @@ test('Navbar & Router refresh active page back to initial top state when clickin
     cwd: rootDir,
     stdio: 'pipe',
   });
+});
+
+test('Recipe & Spice modals lock root scroll without breaking sticky navbar and blur above header', async () => {
+  const originalDocument = globalThis.document;
+  const originalWindow = globalThis.window;
+
+  const modalRoots = new Map();
+  const makeRoot = (id) => ({
+    id,
+    innerHTML: '',
+    querySelectorAll: () => [],
+  });
+
+  globalThis.window = {
+    innerWidth: 1254,
+    location: { hash: '#/' },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = {
+    documentElement: {
+      clientWidth: 1245,
+      style: { overflow: '', paddingRight: '' },
+    },
+    body: {
+      style: { overflow: '' },
+      appendChild: (el) => modalRoots.set(el.id, el),
+    },
+    createElement: () => makeRoot(''),
+    getElementById: (id) => modalRoots.get(id) || null,
+    querySelectorAll: () => [],
+  };
+
+  try {
+    // 1. Scroll lock helper locks only documentElement (preserving sticky #main-header on body) and is idempotent
+    lockPageScroll();
+    lockPageScroll();
+    assert.equal(globalThis.document.documentElement.style.overflow, 'hidden');
+    assert.equal(globalThis.document.documentElement.style.paddingRight, '9px');
+    assert.equal(globalThis.document.body.style.overflow, '');
+
+    unlockPageScroll();
+    assert.equal(globalThis.document.documentElement.style.overflow, '');
+    assert.equal(globalThis.document.documentElement.style.paddingRight, '');
+    assert.equal(globalThis.document.body.style.overflow, '');
+
+    // 2. Opening Recipe modal renders blurred overlay above z-50 navbar and never sets body.overflow='hidden'
+    await openRecipeModal('nasi-liwet-solo');
+    const recipeHtml = modalRoots.get('recipe-modal-root')?.innerHTML || '';
+    assert.ok(recipeHtml.includes('id="recipe-modal-backdrop"'));
+    assert.ok(recipeHtml.includes('z-[60]'));
+    assert.ok(recipeHtml.includes('backdrop-blur-sm'));
+    assert.equal(globalThis.document.documentElement.style.overflow, 'hidden');
+    assert.equal(globalThis.document.body.style.overflow, '');
+    closeRecipeModal(false);
+    assert.equal(globalThis.document.documentElement.style.overflow, '');
+    assert.equal(globalThis.document.documentElement.style.paddingRight, '');
+
+    // 3. Opening Spice modal renders blurred overlay above z-50 navbar and never sets body.overflow='hidden'
+    openSpiceModal('bawang-merah');
+    const spiceHtml = modalRoots.get('spice-modal-root')?.innerHTML || '';
+    assert.ok(spiceHtml.includes('id="spice-modal-backdrop"'));
+    assert.ok(spiceHtml.includes('z-[60]'));
+    assert.ok(spiceHtml.includes('backdrop-blur-sm'));
+    assert.equal(globalThis.document.documentElement.style.overflow, 'hidden');
+    assert.equal(globalThis.document.body.style.overflow, '');
+    closeSpiceModal();
+    assert.equal(globalThis.document.documentElement.style.overflow, '');
+    assert.equal(globalThis.document.documentElement.style.paddingRight, '');
+  } finally {
+    globalThis.document = originalDocument;
+    globalThis.window = originalWindow;
+  }
 });

@@ -15,7 +15,7 @@ import {
 } from './pages/ai-food-creator.js';
 import { openRecipeModal, closeRecipeModal, getActiveRecipeModalSlug } from './components/recipe-modal.js';
 import { recipeService, localizeRecipe } from './services/recipeService.js';
-import { scrollToTop, isModifiedClick } from './utils/dom.js';
+import { scrollToTop, isModifiedClick, unlockPageScroll } from './utils/dom.js';
 import { translateHashRoute, resolveNearestRoute } from './utils/routes.js';
 
 export { resolveNearestRoute };
@@ -131,8 +131,7 @@ export class Router {
       if (navLink && !modifiedClick) {
         closeRecipeModal(false);
         closeSpiceModal();
-        document.documentElement.style.overflow = '';
-        document.body.style.overflow = '';
+        unlockPageScroll();
 
         const targetHref = navLink.getAttribute('href') || '#/';
         const targetQuery = targetHref.includes('?') ? targetHref.split('?')[1] : '';
@@ -250,8 +249,7 @@ export class Router {
     }
 
     if (!activeRecipeSlug && !activeSpiceId) {
-      document.documentElement.style.overflow = '';
-      document.body.style.overflow = '';
+      unlockPageScroll();
     }
 
     if (window._currentHeroShowcase) {

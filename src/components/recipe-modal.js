@@ -2,7 +2,7 @@ import { recipeService, localizeRecipe } from '../services/recipeService.js';
 import { getLocalizedFlavorProfiles } from '../data/flavorProfiles.js';
 import { i18n, t } from '../i18n/index.js';
 import { setActiveNavbarLink } from './navbar.js';
-import { escapeHtml, safeUrl } from '../utils/dom.js';
+import { escapeHtml, safeUrl, lockPageScroll, unlockPageScroll } from '../utils/dom.js';
 
 /**
  * Cultural Culinary Recipe Pop-up Modal Component
@@ -25,7 +25,7 @@ export function renderRecipeModal(rawRecipe) {
   const cookingSteps = recipe.steps || recipe.instructions || [];
 
   return `
-    <div id="recipe-modal-backdrop" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/75 backdrop-blur-sm spice-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-recipe-title">
+    <div id="recipe-modal-backdrop" class="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-5 bg-black/75 backdrop-blur-sm spice-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-recipe-title">
       <div id="recipe-modal-dialog" class="relative w-full max-w-3xl bg-white rounded-3xl shadow-2xl border-2 border-[#D49B42]/40 overflow-hidden flex flex-col max-h-[88vh] my-auto spice-modal-card">
         
         <!-- Close Button (X) Top-Right -->
@@ -274,8 +274,7 @@ export function closeRecipeModal(updateUrl = true) {
     root.innerHTML = '';
   }
   document.querySelectorAll('#recipe-modal-backdrop').forEach(el => el.remove());
-  document.documentElement.style.overflow = '';
-  document.body.style.overflow = '';
+  unlockPageScroll();
   if (currentRecipeKeyDownHandler) {
     window.removeEventListener('keydown', currentRecipeKeyDownHandler);
     currentRecipeKeyDownHandler = null;
@@ -341,9 +340,7 @@ export async function openRecipeModal(slug) {
 
   root.innerHTML = renderRecipeModal(recipe);
 
-  // Lock background page scroll strictly (both html and body)
-  document.documentElement.style.overflow = 'hidden';
-  document.body.style.overflow = 'hidden';
+  lockPageScroll();
 
   if (currentRecipeKeyDownHandler) {
     window.removeEventListener('keydown', currentRecipeKeyDownHandler);
