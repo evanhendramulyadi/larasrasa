@@ -28,6 +28,8 @@ export const RATE_LIMIT_SUSTAINED_MAX = 5;
 export const RATE_LIMIT_SUSTAINED_WINDOW_MS = 600_000;
 export const RATE_LIMIT_GLOBAL_MAX = 40;
 export const MAX_TRACKED_RATE_KEYS = 2_000;
+export const KEEPALIVE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+export const KEEPALIVE_TIMEOUT_MS = 5_000;
 
 export const VALID_INGREDIENTS: Readonly<Record<string, string>> = Object.freeze({
   // Proteins & Staples
@@ -329,6 +331,20 @@ export function createModelDiscoveryState(): ModelDiscoveryState {
 
 const defaultModelDiscoveryState: ModelDiscoveryState = createModelDiscoveryState();
 
+export interface KeepAliveState {
+  lastPingAt: number | null;
+  inFlight: Promise<boolean> | null;
+}
+
+export function createKeepAliveState(): KeepAliveState {
+  return {
+    lastPingAt: null,
+    inFlight: null,
+  };
+}
+
+const defaultKeepAliveState: KeepAliveState = createKeepAliveState();
+
 export interface ValidatedInputs {
   creatorName: string;
   selectedIngredientIds: string[];
@@ -349,6 +365,7 @@ export interface RuntimeDeps {
   fetchFn?: typeof fetch;
   rateLimitState?: RateLimitState;
   modelDiscoveryState?: ModelDiscoveryState;
+  keepAliveState?: KeepAliveState;
   nowFn?: () => number;
   sleepFn?: (ms: number) => Promise<void>;
 }
@@ -1425,6 +1442,95 @@ function extractRecipeFromGeminiPayload(
   return { ok: true, recipe: recipeObj, hasEnglishSteps: hasCompleteEnglishSteps };
 }
 
+function isKeepAliveRequest(req: Request): boolean {
+  if (req.method !== "GET" && req.method !== "POST") {
+    return false;
+  }
+  return req.headers.get("x-keepalive")?.trim() === "1";
+}
+
+/**
+ * Executes a cooldown-gated read against Supabase's built-in `auth.users` table
+ * so Free Plan database inactivity tracking stays active without custom tables.
+ */
+export async function pingSupabaseDatabase(
+  deps?: RuntimeDeps,
+): Promise<{ attempted: boolean; ok: boolean }> {
+  const supabaseUrl = getRuntimeEnv("SUPABASE_URL", deps)?.trim().replace(/\/+$/, "");
+  const serviceRoleKey = getRuntimeEnv("SUPABASE_SERVICE_ROLE_KEY", deps)?.trim();
+
+  if (!supabaseUrl || !serviceRoleKey) {
+    return { attempted: false, ok: false };
+  }
+
+  const state = deps?.keepAliveState || defaultKeepAliveState;
+  const nowFn = deps?.nowFn || (() => Date.now());
+  const now = nowFn();
+
+  if (state.lastPingAt !== null && (now - state.lastPingAt) < KEEPALIVE_COOLDOWN_MS) {
+    return { attempted: false, ok: true };
+  }
+
+  if (state.inFlight) {
+    const ok = await state.inFlight;
+    return { attempted: true, ok };
+  }
+
+  const fetchImpl = deps?.fetchFn || fetch;
+  const targetUrl = `${supabaseUrl}/auth/v1/admin/users?page=1&per_page=1`;
+
+  state.inFlight = (async (): Promise<boolean> => {
+    try {
+      const res = await fetchImpl(targetUrl, {
+        method: "GET",
+        headers: {
+          apikey: serviceRoleKey,
+          Authorization: `Bearer ${serviceRoleKey}`,
+        },
+        signal: AbortSignal.timeout(KEEPALIVE_TIMEOUT_MS),
+      });
+
+      if (res.body && typeof res.body.cancel === "function") {
+        await res.body.cancel().catch(() => {});
+      }
+
+      if (res.ok) {
+        state.lastPingAt = nowFn();
+        return true;
+      }
+
+      console.warn("Keepalive DB ping status:", res.status);
+      return false;
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : "unknown";
+      console.warn("Keepalive DB ping exception:", errName);
+      return false;
+    } finally {
+      state.inFlight = null;
+    }
+  })();
+
+  const ok = await state.inFlight;
+  return { attempted: true, ok };
+}
+
+function scheduleBackgroundDbKeepAlive(deps?: RuntimeDeps): void {
+  const supabaseUrl = getRuntimeEnv("SUPABASE_URL", deps)?.trim();
+  const serviceRoleKey = getRuntimeEnv("SUPABASE_SERVICE_ROLE_KEY", deps)?.trim();
+  if (!supabaseUrl || !serviceRoleKey) {
+    return;
+  }
+
+  const edgeRuntime = (
+    globalThis as { EdgeRuntime?: { waitUntil?: (promise: Promise<unknown>) => void } }
+  ).EdgeRuntime;
+  if (edgeRuntime && typeof edgeRuntime.waitUntil === "function") {
+    edgeRuntime.waitUntil(
+      pingSupabaseDatabase(deps).catch(() => ({ attempted: false, ok: false })),
+    );
+  }
+}
+
 export async function handleRequest(req: Request, deps?: RuntimeDeps): Promise<Response> {
   const origin = req.headers.get("origin");
   const allowedOrigins = getAllowedOrigins(deps);
@@ -1441,6 +1547,18 @@ export async function handleRequest(req: Request, deps?: RuntimeDeps): Promise<R
       status: 204,
       headers: buildCorsHeaders(origin, allowedOrigins),
     });
+  }
+
+  // 1b. Lightweight Keep-Alive Ping (before rate limiting / body parsing / Gemini)
+  if (isKeepAliveRequest(req)) {
+    if (origin && !allowedOrigins.has(origin)) {
+      return jsonResponse(origin, allowedOrigins, { success: false, error: "Origin not allowed" }, 403);
+    }
+    const pingResult = await pingSupabaseDatabase(deps);
+    if (!pingResult.ok) {
+      return jsonResponse(origin, allowedOrigins, { success: false, error: "Keepalive check failed" }, 503);
+    }
+    return jsonResponse(origin, allowedOrigins, { success: true, status: "ok" });
   }
 
   // 2. HTTP Method Enforcement
@@ -1507,6 +1625,8 @@ export async function handleRequest(req: Request, deps?: RuntimeDeps): Promise<R
   if (!validation.ok) {
     return jsonResponse(origin, allowedOrigins, { success: false, error: validation.error }, 400);
   }
+
+  scheduleBackgroundDbKeepAlive(deps);
 
   // 8. Secret Verification
   const rawApiKey = getRuntimeEnv("GEMINI_API_KEY", deps) || "";

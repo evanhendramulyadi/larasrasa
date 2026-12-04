@@ -11,6 +11,8 @@ import {
   validateGenerateRequest,
   buildServerRecipePrompt,
   createModelDiscoveryState,
+  createKeepAliveState,
+  KEEPALIVE_COOLDOWN_MS,
   isCompatibleTextRecipeModel,
   rankCompatibleModels,
   selectCandidateModels,
@@ -2039,4 +2041,104 @@ test('Recipe & Spice modals lock root scroll without breaking sticky navbar and 
     globalThis.document = originalDocument;
     globalThis.window = originalWindow;
   }
+});
+
+test('Edge Function keep-alive ping queries auth.users with cooldown without calling Gemini or consuming rate limits', async () => {
+  const fetchCalls = [];
+  let now = 1_000_000;
+  let shouldFailDb = false;
+
+  const deps = makeDeps({
+    keepAliveState: createKeepAliveState(),
+    nowFn: () => now,
+    getEnv: (name) => {
+      if (name === 'SUPABASE_URL') return 'https://fkenbpopcgghadbcresj.supabase.co/';
+      if (name === 'SUPABASE_SERVICE_ROLE_KEY') return 'service-role-secret-test';
+      if (name === 'GEMINI_API_KEY') return 'test-gemini-secret-key';
+      if (name === 'RATE_LIMIT_SALT') return 'test-salt';
+      return undefined;
+    },
+    fetchFn: async (url, init) => {
+      fetchCalls.push({ url: String(url), init });
+      if (shouldFailDb) {
+        return new Response('db unavailable', { status: 500 });
+      }
+      return new Response(JSON.stringify({ users: [{ id: 'u1' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+
+  // 1. Plain GET without x-keepalive header must still return 405
+  const plainGet = await handleRequest(new Request('https://example.com/fn', { method: 'GET' }), deps);
+  assert.equal(plainGet.status, 405);
+  assert.equal(fetchCalls.length, 0);
+
+  // 2. Disallowed browser Origin with x-keepalive must still be blocked with 403
+  const badOriginKeepAlive = await handleRequest(
+    new Request('https://example.com/fn', {
+      method: 'GET',
+      headers: { Origin: 'https://evil.vercel.app', 'x-keepalive': '1' },
+    }),
+    deps,
+  );
+  assert.equal(badOriginKeepAlive.status, 403);
+  assert.equal(fetchCalls.length, 0);
+
+  // 3. Failed upstream DB ping returns 503 and does NOT arm cooldown
+  shouldFailDb = true;
+  const failPing = await handleRequest(
+    new Request('https://example.com/fn', {
+      method: 'GET',
+      headers: { 'x-keepalive': '1' },
+    }),
+    deps,
+  );
+  assert.equal(failPing.status, 503);
+  assert.equal(fetchCalls.length, 1);
+
+  // 4. Successful server-side keep-alive ping queries auth.users and hides user payload
+  shouldFailDb = false;
+  const okPing = await handleRequest(
+    new Request('https://example.com/fn', {
+      method: 'GET',
+      headers: { 'x-keepalive': '1' },
+    }),
+    deps,
+  );
+  assert.equal(okPing.status, 200);
+  const okData = await okPing.json();
+  assert.deepEqual(okData, { success: true, status: 'ok' });
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(
+    fetchCalls[1].url,
+    'https://fkenbpopcgghadbcresj.supabase.co/auth/v1/admin/users?page=1&per_page=1',
+  );
+  assert.equal(fetchCalls[1].init?.headers?.apikey, 'service-role-secret-test');
+  assert.equal(fetchCalls[1].init?.headers?.Authorization, 'Bearer service-role-secret-test');
+
+  // 5. Repeat ping within cooldown window returns 200 without hitting DB again
+  now += 60_000;
+  const cachedPing = await handleRequest(
+    new Request('https://example.com/fn', {
+      method: 'POST',
+      headers: { 'x-keepalive': '1' },
+    }),
+    deps,
+  );
+  assert.equal(cachedPing.status, 200);
+  assert.equal(fetchCalls.length, 2);
+
+  // 6. After cooldown expires, next keep-alive ping queries auth.users again
+  now += KEEPALIVE_COOLDOWN_MS;
+  const postCooldownPing = await handleRequest(
+    new Request('https://example.com/fn', {
+      method: 'GET',
+      headers: { 'x-keepalive': '1' },
+    }),
+    deps,
+  );
+  assert.equal(postCooldownPing.status, 200);
+  assert.equal(fetchCalls.length, 3);
 });
